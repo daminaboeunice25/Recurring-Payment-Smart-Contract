@@ -9,6 +9,12 @@
 (define-constant ERR_SUBSCRIPTION_ALREADY_EXISTS (err u107))
 (define-constant ERR_PAYMENT_NOT_DUE (err u108))
 
+(define-constant ERR_INSUFFICIENT_REWARDS (err u109))
+(define-constant ERR_INVALID_REDEMPTION_AMOUNT (err u110))
+(define-constant REWARD_POINTS_PER_PAYMENT u10)
+(define-constant LOYALTY_MULTIPLIER_THRESHOLD u12)
+(define-constant LOYALTY_BONUS_MULTIPLIER u2)
+
 (define-map subscriptions
   { subscriber: principal, service-id: uint }
   {
@@ -267,3 +273,135 @@
     next-service-id: (var-get next-service-id)
   }
 )
+
+
+(define-map user-rewards
+  principal
+  {
+    total-points: uint,
+    redeemed-points: uint,
+    consecutive-payments: uint,
+    last-reward-block: uint
+  }
+)
+
+(define-map redemption-rates
+  uint
+  {
+    points-required: uint,
+    discount-percentage: uint
+  }
+)
+
+(define-private (initialize-reward-rates)
+  (begin
+    (map-set redemption-rates u1 { points-required: u50, discount-percentage: u5 })
+    (map-set redemption-rates u2 { points-required: u100, discount-percentage: u10 })
+    (map-set redemption-rates u3 { points-required: u200, discount-percentage: u20 })
+    true
+  )
+)
+
+(define-private (calculate-reward-points (consecutive-payments uint))
+  (if (>= consecutive-payments LOYALTY_MULTIPLIER_THRESHOLD)
+    (* REWARD_POINTS_PER_PAYMENT LOYALTY_BONUS_MULTIPLIER)
+    REWARD_POINTS_PER_PAYMENT
+  )
+)
+
+(define-private (update-user-rewards (user principal) (payment-amount uint))
+  (let
+    (
+      (current-rewards (default-to 
+        { total-points: u0, redeemed-points: u0, consecutive-payments: u0, last-reward-block: u0 }
+        (map-get? user-rewards user)
+      ))
+      (new-consecutive (+ (get consecutive-payments current-rewards) u1))
+      (points-earned (calculate-reward-points new-consecutive))
+    )
+    (map-set user-rewards user
+      {
+        total-points: (+ (get total-points current-rewards) points-earned),
+        redeemed-points: (get redeemed-points current-rewards),
+        consecutive-payments: new-consecutive,
+        last-reward-block: stacks-block-height
+      }
+    )
+    points-earned
+  )
+)
+
+(define-public (redeem-reward-discount (service-id uint) (discount-tier uint))
+  (let
+    (
+      (subscription-key { subscriber: tx-sender, service-id: service-id })
+      (subscription (unwrap! (map-get? subscriptions subscription-key) ERR_SUBSCRIPTION_NOT_FOUND))
+      (user-reward-data (unwrap! (map-get? user-rewards tx-sender) ERR_INSUFFICIENT_REWARDS))
+      (redemption-rate (unwrap! (map-get? redemption-rates discount-tier) ERR_INVALID_REDEMPTION_AMOUNT))
+      (available-points (- (get total-points user-reward-data) (get redeemed-points user-reward-data)))
+      (discount-amount (/ (* (get amount subscription) (get discount-percentage redemption-rate)) u100))
+      (discounted-payment (- (get amount subscription) discount-amount))
+    )
+    (asserts! (get active subscription) ERR_SUBSCRIPTION_INACTIVE)
+    (asserts! (>= available-points (get points-required redemption-rate)) ERR_INSUFFICIENT_REWARDS)
+    (asserts! (>= stacks-block-height (get next-payment-block subscription)) ERR_PAYMENT_NOT_DUE)
+    (asserts! (>= (stx-get-balance tx-sender) discounted-payment) ERR_INSUFFICIENT_BALANCE)
+    
+    (try! (stx-transfer? discounted-payment tx-sender (get service-provider subscription)))
+    
+    (map-set user-rewards tx-sender
+      (merge user-reward-data
+        { redeemed-points: (+ (get redeemed-points user-reward-data) (get points-required redemption-rate)) }
+      )
+    )
+    
+    (map-set subscriptions subscription-key
+      (merge subscription
+        {
+          last-payment-block: stacks-block-height,
+          next-payment-block: (+ stacks-block-height (get interval-blocks subscription)),
+          total-payments: (+ (get total-payments subscription) u1)
+        }
+      )
+    )
+    
+    (update-user-rewards tx-sender discounted-payment)
+    (ok { discount-applied: discount-amount, points-used: (get points-required redemption-rate) })
+  )
+)
+
+(define-read-only (get-user-rewards (user principal))
+  (map-get? user-rewards user)
+)
+
+(define-read-only (get-available-reward-points (user principal))
+  (match (map-get? user-rewards user)
+    reward-data (- (get total-points reward-data) (get redeemed-points reward-data))
+    u0
+  )
+)
+
+(define-read-only (get-redemption-rate (tier uint))
+  (map-get? redemption-rates tier)
+)
+
+(define-read-only (calculate-discount-preview (user principal) (service-id uint) (discount-tier uint))
+  (match (map-get? subscriptions { subscriber: user, service-id: service-id })
+    subscription
+      (match (map-get? redemption-rates discount-tier)
+        rate
+          (some {
+            original-amount: (get amount subscription),
+            discount-percentage: (get discount-percentage rate),
+            discount-amount: (/ (* (get amount subscription) (get discount-percentage rate)) u100),
+            final-amount: (- (get amount subscription) 
+              (/ (* (get amount subscription) (get discount-percentage rate)) u100)),
+            points-required: (get points-required rate)
+          })
+        none
+      )
+    none
+  )
+)
+
+(initialize-reward-rates)
