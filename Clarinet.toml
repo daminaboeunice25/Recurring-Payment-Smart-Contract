@@ -1,0 +1,42 @@
+[project]
+name = 'Recurring-Payment-Smart'
+description = ''
+authors = []
+telemetry = true
+cache_dir = '.\.cache'
+requirements = []
+[contracts.Recurring-Payment-Smart]
+path = 'contracts/Recurring-Payment-Smart.clar'
+clarity_version = 3
+epoch = 3.1
+
+[contracts.subscription-analytics]
+path = 'contracts/subscription-analytics.clar'
+clarity_version = 3
+epoch = 3.1
+
+[contracts.subscription-escrow]
+path = 'contracts/subscription-escrow.clar'
+clarity_version = 3
+epoch = 3.1
+
+[contracts.subscription-freeze]
+path = 'contracts/subscription-freeze.clar'
+clarity_version = 3
+epoch = 3.1
+[contracts.subscription-grace-period]
+path = 'contracts/subscription-grace-period.clar'
+clarity_version = 3
+epoch = 3.1
+[repl.analysis]
+passes = ['check_checker']
+
+[repl.analysis.check_checker]
+strict = false
+trusted_sender = false
+trusted_caller = false
+callee_filter = false
+
+[repl.remote_data]
+enabled = false
+api_url = 'https://api.hiro.so'
